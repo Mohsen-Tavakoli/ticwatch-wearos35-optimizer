@@ -1,0 +1,13 @@
+# Local watch backups & personal config (never commit device snapshots or IPs)
+backups/
+.env
+config.ps1
+
+# Build artifacts & keystores
+*.keystore
+*.idsig
+obj/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
