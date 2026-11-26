@@ -32,7 +32,7 @@ PROTECTED_PACKAGES = {
     "com.google.android.apps.fitness",# Google Fit
 }
 
-# Safe Mobvoi & Wear OS 3.5 bloatware list (~325 MB RAM saved)
+# Safe Mobvoi & Wear OS 3.5 bloatware list (~325+ MB RAM saved)
 DEBLOAT_PACKAGES = [
     ("com.mobvoi.wear.health.aw", "TicHealth background daemon"),
     ("com.mobvoi.wear.fitness.aw", "TicExercise background daemon"),
@@ -47,6 +47,27 @@ DEBLOAT_PACKAGES = [
     ("com.google.android.marvin.talkback", "TalkBack screen reader"),
     ("com.google.android.tts", "Google Text-to-Speech (~70 MB RAM)"),
     ("com.google.android.apps.maps", "Google Maps background service (~46 MB RAM)"),
+    ("android.autoinstalls.config.mobvoi.rover", "Mobvoi Play Auto-Install partner stub"),
+    ("com.android.providers.userdictionary", "Unused keyboard user dictionary provider"),
+    ("com.android.managedprovisioning", "Enterprise MDM work-profile provisioning wizard"),
+    ("com.android.wallpaperbackup", "Phone wallpaper cloud backup stub"),
+    ("com.google.android.wearable.setupwizard", "First-time out-of-box pairing wizard"),
+]
+
+# Optional app groups (only disabled when the matching opt-in flag is passed)
+OPTIONAL_WALLET_NFC = [
+    ("com.google.android.apps.walletnfcrel", "Google Wallet (~29 MB RAM)"),
+    ("com.android.nfc", "NFC daemon (~31 MB RAM; unused without Wallet)"),
+    ("com.google.android.clockwork.nfc", "Wear OS NFC placement helper"),
+]
+
+OPTIONAL_CALENDAR = [
+    ("com.google.android.calendar", "Google Calendar (~30 MB RAM)"),
+    ("com.android.providers.calendar", "Calendar storage provider (~27 MB RAM)"),
+]
+
+OPTIONAL_KEEP = [
+    ("com.google.android.keep", "Google Keep notes"),
 ]
 
 
@@ -140,6 +161,10 @@ def main():
     parser.add_argument("--port", type=int, default=0, help="Wireless Debugging port (0 = auto-discover)")
     parser.add_argument("--keep-maps", action="store_true", help="Keep Google Maps enabled on the watch")
     parser.add_argument("--keep-tts", action="store_true", help="Keep Google Text-to-Speech enabled")
+    parser.add_argument("--keep-tilt-to-wake", action="store_true", help="Keep AMOLED Tilt-to-Wake enabled (do not set ambient_tilt_to_wake=0)")
+    parser.add_argument("--disable-wallet", action="store_true", help="Also disable Google Wallet & NFC stack (~60 MB RAM)")
+    parser.add_argument("--disable-calendar", action="store_true", help="Also disable Google Calendar & Calendar Provider (~57 MB RAM)")
+    parser.add_argument("--disable-keep", action="store_true", help="Also disable Google Keep")
     args = parser.parse_args()
 
     adb = find_adb()
@@ -154,8 +179,16 @@ def main():
     save_baseline_backup(adb, serial, backup_dir)
 
     # 2. Debloat Mobvoi & background bloatware (while enforcing Protected Package Guard)
-    print("\n[1/3] Disabling Mobvoi & background bloatware (preserving FSTN Essential Mode LCD)...")
-    for pkg, desc in DEBLOAT_PACKAGES:
+    print("\n[1/4] Disabling Mobvoi & background bloatware (preserving FSTN Essential Mode LCD)...")
+    targets = list(DEBLOAT_PACKAGES)
+    if args.disable_wallet:
+        targets.extend(OPTIONAL_WALLET_NFC)
+    if args.disable_calendar:
+        targets.extend(OPTIONAL_CALENDAR)
+    if args.disable_keep:
+        targets.extend(OPTIONAL_KEEP)
+
+    for pkg, desc in targets:
         if pkg in PROTECTED_PACKAGES:
             print(f"  [PROTECTED] Skipping {pkg}")
             continue
@@ -177,11 +210,9 @@ def main():
     adb_shell(adb, serial, "cmd appops set com.google.android.apps.chromecast.app RUN_ANY_IN_BACKGROUND ignore")
 
     # 3. FSTN Second-Screen Tilt & Battery Tuning
-    print("\n[2/3] Applying FSTN second-screen tilt, Doze, and 0.5x animation tuning...")
+    print("\n[2/4] Applying display, Doze, and 0.5x animation tuning...")
     cmds = [
-        "settings put global ambient_tilt_to_wake 0",
         "settings put global ambient_touch_to_wake 1",
-        "settings put secure doze_enabled 1",
         "settings put global window_animation_scale 0.5",
         "settings put global transition_animation_scale 0.5",
         "settings put global animator_duration_scale 0.5",
@@ -190,11 +221,19 @@ def main():
         "settings put global activity_starts_logging_enabled 0",
         "settings put global network_scoring_ui_enabled 0",
     ]
+    if not args.keep_tilt_to_wake:
+        cmds.insert(0, "settings put global ambient_tilt_to_wake 0")
     for c in cmds:
         adb_shell(adb, serial, c)
 
-    print("\n[3/3] Checking available memory on watch...")
-    mem = adb_shell(adb, serial, "grep -E 'MemTotal|MemAvailable' /proc/meminfo")
+    # 4. Trim stale app caches and pre-compile hot daily apps
+    print("\n[3/4] Trimming stale app caches and pre-compiling daily apps (speed-profile)...")
+    adb_shell(adb, serial, "pm trim-caches 999G")
+    for app in ("com.google.android.apps.fitness", "com.mobvoi.wear.refsysui"):
+        adb_shell(adb, serial, f"cmd package compile -m speed-profile {app}")
+
+    print("\n[4/4] Checking available memory & storage on watch...")
+    mem = adb_shell(adb, serial, "grep -E 'MemTotal|MemAvailable' /proc/meminfo; df -h /data")
     print(mem)
     print("\n[+] Optimization complete! Run `python3 scripts/restore_baseline.py --watch-ip <IP>` anytime to roll back.")
 

@@ -16,7 +16,11 @@ param(
     [string]$WatchIp,
     [int]$Port = 0,
     [switch]$KeepMaps,
-    [switch]$KeepTts
+    [switch]$KeepTts,
+    [switch]$KeepTiltToWake,
+    [switch]$DisableWallet,
+    [switch]$DisableCalendar,
+    [switch]$DisableKeep
 )
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -43,8 +47,32 @@ $DebloatList = @(
     @{ Pkg = "com.google.android.apps.wearable.retailattractloop"; Desc = "Retail store demo loop" },
     @{ Pkg = "com.google.android.marvin.talkback";            Desc = "TalkBack screen reader" },
     @{ Pkg = "com.google.android.tts";                        Desc = "Google Text-to-Speech (~70 MB RAM)" },
-    @{ Pkg = "com.google.android.apps.maps";                  Desc = "Google Maps background service (~46 MB RAM)" }
+    @{ Pkg = "com.google.android.apps.maps";                  Desc = "Google Maps background service (~46 MB RAM)" },
+    @{ Pkg = "android.autoinstalls.config.mobvoi.rover";      Desc = "Mobvoi Play Auto-Install partner stub" },
+    @{ Pkg = "com.android.providers.userdictionary";          Desc = "Unused keyboard user dictionary provider" },
+    @{ Pkg = "com.android.managedprovisioning";               Desc = "Enterprise MDM work-profile provisioning wizard" },
+    @{ Pkg = "com.android.wallpaperbackup";                   Desc = "Phone wallpaper cloud backup stub" },
+    @{ Pkg = "com.google.android.wearable.setupwizard";       Desc = "First-time out-of-box pairing wizard" }
 )
+
+if ($DisableWallet) {
+    $DebloatList += @(
+        @{ Pkg = "com.google.android.apps.walletnfcrel";      Desc = "Google Wallet (~29 MB RAM)" },
+        @{ Pkg = "com.android.nfc";                           Desc = "NFC daemon (~31 MB RAM; unused without Wallet)" },
+        @{ Pkg = "com.google.android.clockwork.nfc";          Desc = "Wear OS NFC placement helper" }
+    )
+}
+if ($DisableCalendar) {
+    $DebloatList += @(
+        @{ Pkg = "com.google.android.calendar";               Desc = "Google Calendar (~30 MB RAM)" },
+        @{ Pkg = "com.android.providers.calendar";            Desc = "Calendar storage provider (~27 MB RAM)" }
+    )
+}
+if ($DisableKeep) {
+    $DebloatList += @(
+        @{ Pkg = "com.google.android.keep";                   Desc = "Google Keep notes" }
+    )
+}
 
 if ($Port -le 0) {
     Write-Host "[*] Scanning Wear OS Wireless Debugging ports (30000-49999) on $WatchIp..." -ForegroundColor Cyan
@@ -99,7 +127,7 @@ if (-not (Test-Path "$backupDir\packages-enabled.txt")) {
     Write-Host "[i] Existing factory baseline found at $backupDir (preserving original snapshot)." -ForegroundColor Gray
 }
 
-Write-Host "`n[1/3] Disabling Mobvoi & background bloatware (preserving FSTN Essential Mode LCD)..." -ForegroundColor Cyan
+Write-Host "`n[1/4] Disabling Mobvoi & background bloatware (preserving FSTN Essential Mode LCD)..." -ForegroundColor Cyan
 foreach ($item in $DebloatList) {
     $pkg = $item.Pkg
     if ($ProtectedPackages -contains $pkg) { continue }
@@ -117,11 +145,9 @@ foreach ($item in $DebloatList) {
 adb -s $serial shell "cmd appops set com.google.android.apps.chromecast.app RUN_IN_BACKGROUND ignore" | Out-Null
 adb -s $serial shell "cmd appops set com.google.android.apps.chromecast.app RUN_ANY_IN_BACKGROUND ignore" | Out-Null
 
-Write-Host "`n[2/3] Applying FSTN second-screen tilt, Doze, and 0.5x animation tuning..." -ForegroundColor Cyan
-@(
-    "settings put global ambient_tilt_to_wake 0",
+Write-Host "`n[2/4] Applying display, Doze, and 0.5x animation tuning..." -ForegroundColor Cyan
+$tuneCmds = @(
     "settings put global ambient_touch_to_wake 1",
-    "settings put secure doze_enabled 1",
     "settings put global window_animation_scale 0.5",
     "settings put global transition_animation_scale 0.5",
     "settings put global animator_duration_scale 0.5",
@@ -129,8 +155,17 @@ Write-Host "`n[2/3] Applying FSTN second-screen tilt, Doze, and 0.5x animation t
     "settings put global ble_scan_always_enabled 0",
     "settings put global activity_starts_logging_enabled 0",
     "settings put global network_scoring_ui_enabled 0"
-) | ForEach-Object { adb -s $serial shell $_ | Out-Null }
+)
+if (-not $KeepTiltToWake) {
+    $tuneCmds = @("settings put global ambient_tilt_to_wake 0") + $tuneCmds
+}
+$tuneCmds | ForEach-Object { adb -s $serial shell $_ | Out-Null }
 
-Write-Host "`n[3/3] Checking available memory on watch..." -ForegroundColor Cyan
-adb -s $serial shell "grep -E 'MemTotal|MemAvailable' /proc/meminfo"
+Write-Host "`n[3/4] Trimming stale app caches and pre-compiling daily apps (speed-profile)..." -ForegroundColor Cyan
+adb -s $serial shell "pm trim-caches 999G" | Out-Null
+adb -s $serial shell "cmd package compile -m speed-profile com.google.android.apps.fitness" | Out-Null
+adb -s $serial shell "cmd package compile -m speed-profile com.mobvoi.wear.refsysui" | Out-Null
+
+Write-Host "`n[4/4] Checking available memory & storage on watch..." -ForegroundColor Cyan
+adb -s $serial shell "grep -E 'MemTotal|MemAvailable' /proc/meminfo; df -h /data"
 Write-Host "`n[+] Optimization complete! Run .\scripts\restore-baseline.ps1 -WatchIp $WatchIp anytime to roll back." -ForegroundColor Green
